@@ -1,0 +1,14 @@
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Python / Build / Temp
+__pycache__/
+*.pyc
+*.pyo
+*.log
+*.tmp
+build/
+tmp/
