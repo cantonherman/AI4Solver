@@ -13,10 +13,11 @@
        - **`GCG`**：默认配置在 `HEP_20` 仅收敛 **4/12（33.3%）**、在 `GHEP_20` 仅收敛 **3/8（37.5%）**；调优后分别跃升至 **9/12（75.0%）** 和 **8/8（100%）**，PAR-2 加速 **2.41×**（HEP）至 **29.1×**（GHEP），在默认本就能收敛的矩阵上也稳定获得 **1.54×–4.10×** 加速（`1138_bus` 达 **27.25×**）；在 `af_shell8`（505k）、`ecology2`（1.0M）、`thermal2`（1.23M）上默认 `bcg` 全部超时（>30s），调优后仅 **3.60s–8.71s** 全部精确收敛。同时 `direct` 在 `parabolic_fem`（526k）和 `rail_20209` 崩溃（`rc=13` / LAPACK 错误），说明**静态默认（`bcg`）和静态直接法（`direct`）均不可通用，必须依赖实例感知的 EPM 推荐**。
        - **`KrylovSchur`（Phase-2 联动目标）**：虽是最通用默认算法，但当前暴露可调参数（`--eps_st_pc_type`、`--eps_ncv`、`--eps_vs_orthog_type`、`--eps_deflation`）收益仅 **1.04×–1.43×**（`SM + sinvert`）和 **1.00×–1.21×**（`LM + shift`），因为 `sinvert` 耗时 60%–80% 在内部稀疏直接分解且目前未透传 `--ordering`/`--sn_relax`。Phase-2 只需在内部直接复用现有 `DirectRecommender` 即可获得主要收益。
        - **`AMLS` / `AMLS_PC`（Phase-3 专用）**：属降阶近似模态法，`nev=50` 时残差为 $3.5\times 10^{-3}\sim 5.6\times 10^5$ 且比 `KrylovSchur` 慢 **3×–6×**，仅适合超大 `nev`（500–2000+）且允许工程近似精度的结构模态，属多目标精度-速度权衡问题，不适合作为单目标 EPM 首发示范。
-2. **小规模实证发现的 3 个 P0 级正确性陷阱（必须在离线采集与在线推理中防死）**
-   - **P0-1（求解器 Bug）：`--eps_gcg_diag_scale true` 在 HEP（无 B 矩阵）下静默输出错误特征值！** 在 `Dubcova1` 偏差 **38.8%**、在 `1138_bus` 偏差 **16.3×**，但求解器仍返回 `status=0, conv=nev, max_rel=7.3e-5`；而在 **GHEP**（显式传入 B）下经验证精确至 **9 位有效数字**。根因是 HEP 路径对 $A \leftarrow DAD$ 做了缩放但未将隐式 $B=I$ 替换为 $B'=D^2$。
-   - **P0-2（特征值特有伪收敛）：谱跳跃/漏根（Spectral Skipping / Missed Modes）！** 在 `bcsstk17` 上配置 `H11_dir_b100_m4` 仅用 **0.156s** 即返回 `status=0, conv=20, max_rel=6.86e-7`，但与 `KrylovSchur` 基准比对发现**漏掉了 20 个最小特征值中的 5 个**（最大特征值相对误差 99.96%）。仅靠残差门禁无法拦截，离线打标必须加入**谱完整性核验（Missed-Modes Gate）**。
-   - **P0-3（参数语义陷阱）**：① 默认 `--eps_abs_tol` 等于 `--eps_tol`（1e-6），当最小特征值 $|\lambda_1|\sim 10^{-5}$（如 `Pres_Poisson`、`cfd1`）时会触发“绝对 OR 相对”早停，导致真实相对误差达 $10^{-2}\sim 10^{-1}$；② `--eps_gcg_shift_mat` 不会自动反偏移还原特征值，属于改变原问题定义的参数，**严禁纳入 AI 自动调参空间**。
+2. **小规模实证发现的 3 个 P0 级正确性陷阱（已由内部源码 Issue #1 第一轮核实确认）**
+   - **P0-1（求解器 Bug，内部已确认未修复并将提单）**：`--eps_gcg_diag_scale true` 在 HEP（无 B 矩阵）下静默输出错误特征值！在 `Dubcova1` 偏差 **38.8%**、在 `1138_bus` 偏差 **16.3×**，但求解器仍返回 `status=0, conv=nev, max_rel=7.3e-5`；而在 **GHEP**（显式传入 B）下经验证精确至 **9 位有效数字**。内部源码（`Gcg.h::DiagScaleAndGetPreconditionerBTF`）已定位精确根因：**HEP 路径实际构造了隐式 $B'$ 矩阵，但对角误取了 $D$ 而非 $D^2$**，实际求解 $(DAD)y=\lambda(Dy)$（同时存在未使用预条件子及两处堆内存泄漏）；且开启缩放时自报残差 `res_` 处于缩放空间，必须在原始 $(A,B)$ 空间复核。
+   - **P0-2（特征值特有伪收敛，内部已确认 GCG 无内置检测）**：谱跳跃/漏根（Spectral Skipping / Missed Modes）！在 `bcsstk17` 上配置 `H11_dir_b100_m4` 仅用 **0.156s** 即返回 `status=0, conv=20, max_rel=6.86e-7`，但与 `KrylovSchur` 基准比对发现**漏掉了 20 个最小特征值中的 5 个**（最大特征值相对误差 99.96%）。仅靠残差门禁无法拦截，离线打标必须加入**谱完整性核验（Missed-Modes Gate）**（内部认可三层门禁及 $N>5\times 10^5$ 包络谱判据）。
+   - **P0-3（参数语义陷阱，内部已确认）**：① 默认 `--eps_abs_tol` 等于 `--eps_tol`（1e-6）且采用“绝对 OR 相对”判据，属刻意设计，离线采数统一收紧为 `--eps_tol 1e-6 --eps_abs_tol 1e-12`；② `--eps_gcg_shift_mat` 不会自动反偏移还原特征值，属于改变原问题定义的参数，**严禁纳入 AI 自动调参空间**。
+   - **补充证据（`compw_method=direct` 失败机制）**：内部确认 `direct` 固定走 supernodal Bunch-Kaufman $2\times 2$ LDL（支持非奇异不定矩阵，奇异/半定或 OOM 时 `SetUp` 直接 `throw std::runtime_error` 终止进程，无 `bcg` 回退）；已按要求复现并归档 `parabolic_fem` 与 `rail_20209` 原始失败日志（见 `docs/evidence/`），发现 `parabolic_fem` 实为 LAPACK 特征值范围错误 `m != iu-il+1` 而非 OOM。
 3. **框架对齐与开销结论**
    - `NCS::AI4SOLVER` 现有的 **`DirectRecommender` + `ModelPredictorXGB` + `FeatureExtractorAmg`（325 维，见 [feature.txt](file:///c:/Users/linxuna/Desktop/feature.txt)）** 架构**已原生支持 40–64 候选 × 混合数值/类别动作特征的批处理 XGBoost 回归**。AI4Eigen 可做到 **90%+ 复用**、**零改动 `ModelPredictorXGB` 核心推理代码**、**零破坏现有 ABI**。
    - 实测当前 `NCSAIHelper` + `FeatureExtractorAmg` 推理总开销在 `1k–150k` 矩阵上仅 **0.038s–0.108s**，在 `500k–1.23M` 矩阵（`af_shell8` / `ecology2` / `thermal2`）上仅 **0.202s–0.409s**，仅占大矩阵特征值求解时间的 **4.7%–10.6%**（比迭代线性求解器摊销优势大得多）。
@@ -125,7 +126,7 @@ flowchart TD
      - `1138_bus`：基准 $\lambda_1 = 3.51686001\times 10^{-3}$；`diag_scale=false` 得 **$3.51686001\times 10^{-3}$**；`diag_scale=true` 得 **$2.15110690\times 10^{-4}$**（**错误 16.3×**），却报告 `status=0, conv=5, max_rel=7.36e-5`！
    - **GHEP（$Ax=\lambda Bx$，`Dubcova1` + 非均匀质量矩阵 $B$）对比**：
      - 基准 $\lambda_1 = 1.76575181\times 10^{-3}$；`diag_scale=false` 得 **$1.76575181\times 10^{-3}$**；`diag_scale=true` 得 **$1.76575181\times 10^{-3}$**（前 5 阶特征值 **9 位有效数字完全一致**，残差 $8.02\times 10^{-7}$）。
-   - **数学根因**：对角缩放 $D=\operatorname{diag}(|A_{ii}|^{-1/2})$ 将 $Ax=\lambda Bx$ 等价变换为 $(DAD)y=\lambda(DBD)y$。当 $B$ 显式存在（GHEP）时双侧缩放谱不变；当 $B$ 隐式为单位阵（HEP）时，代码仅缩放了 $A\leftarrow DAD$ 而未构造 $B'=D^2$，实际在解 $(DAD)y=\mu y$。
+   - **数学根因（已由内部源码 Issue #1 精确核实）**：对角缩放 $D=\operatorname{diag}(|A_{ii}|^{-1/2})$ 将 $Ax=\lambda Bx$ 等价变换为 $(DAD)y=\lambda(DBD)y$。当 $B$ 显式存在（GHEP）时双侧缩放谱不变；当 $B$ 隐式为单位阵（HEP）时，`Gcg.h::DiagScaleAndGetPreconditionerBTF` 实际构造了隐式 $B'$，但对角元素误取了 $s_i$（即 $B'=D$）而非 $s_i^2$（$B'=D^2$），导致实际求解 $(DAD)y=\lambda(Dy)$（谱等价于 $D^{1/2}AD^{1/2}$），且底层自报残差处于缩放空间，造成静默错解（同函数另含未使用的预条件子死代码与两处堆内存泄漏，内部将一并修复）。
 2. **陷阱 2（特征值特有伪收敛）：谱跳跃/漏根（Spectral Skipping）**
    - 在干净的 `diag_scale=false` 空间中，`bcsstk17` 上配置 `H11_dir_b100_m4` 仅迭代 4 步、耗时 **0.156s** 即返回 `status=0, conv=20, max_rel=6.86e-7`；但逐一比对 `KrylovSchur` 最小 20 个特征值，发现其**跳过了 5 个低阶模态**（收敛到了更高阶的合法特征对，故残差极小！）。
    - **直接推论**：离线数据清洗门禁**必须同时核验 `missed_modes == 0`**。
@@ -275,7 +276,8 @@ if (blockRatio > 0.0) {
    - **同时在推理阶段感知用户锁定**：若用户显式设置了 `--eps_gcg_compw_method bcg`（例如内存受限），`EigenRecommender` 在 `SelectBestClass()` 前**先按用户锁定项过滤候选集**，在所有 `compw_method == bcg` 的候选中选出最优的 `(block_ratio, cg_iter, cg_shift, diag_scale)`，既尊重用户意图又避免混搭失效！
 2. **候选合法性与风险掩码（Pre-Selection Safety Mask）**
    - **硬掩码 1（防 HEP Bug）**：若 `problem_type == HEP` 且未启用“HEP 对角缩放已修复”编译宏，直接屏蔽全部 `diag_scale == true` 候选。
-   - **硬掩码 2（防 `direct` OOM / 非正定崩溃）**：若检测到 `diagPosRatio < 1.0`（存在零/负对角元，如 `rail_20209`）或 `est_fill_mem_ratio > 0.65`，自动屏蔽 `compw_method == direct` 候选。
+   - **硬掩码 2（防 `direct` OOM / 奇异崩溃）**：内部源码核实 `direct` 走 Bunch-Kaufman $2\times 2$ LDL，支持非奇异不定 Hermitian 矩阵，但在数值奇异/半定或 OOM 时 `SetUp` 直接抛出未捕获异常终止进程且无 `bcg` 回退。保守阶段保留 `diagPosRatio < 1.0` 或 `diagZeroFrac > 0` 或 `est_fill_mem_ratio > 0.65` 时屏蔽 `compw_method == direct`；同时将“`GCG` 侧捕获 `direct` 失败并优雅回退 `bcg` 重试”列入 AI4Eigen V2 求解器协同演进议题。
+   - **特征升级选项（`EigenFeatV2`）**：后续实证表明原 325 维特征在对称置换下漂移严重且耗时高；已独立产出 58 维紧凑特征体系及纯头文件原型（见 `docs/reports/ai4eigen_feature_engineering_study.md` 与 `include/eigen_feature_extractor.hpp`），提请内部第二轮评审决定是否直接替换或做集群 A/B 消融。
    - **软风险门控（V2 双头模型）**：当内部数据规模足够后，在时间回归头 $\hat{T}(x,a)$ 外并联一个同构 XGBoost 二分类头 $\hat{p}_{\text{valid}}(x,a) = P(\text{收敛} \land \text{残差达标} \land \text{无漏根} \mid x,a)$，按风险调整期望 PAR-2 排序：
      $$\operatorname{Score}(a) = \hat{p}_{\text{valid}}(x,a)\cdot \hat{T}(x,a) + \bigl(1-\hat{p}_{\text{valid}}(x,a)\bigr)\cdot T_{\text{penalty}}, \quad \text{s.t. } \hat{p}_{\text{valid}} \ge 0.85$$
      若无候选满足 $\hat{p}_{\text{valid}} \ge 0.85$，自动退回最高 $\hat{p}_{\text{valid}}$ 候选并打印告警日志，绝不为了赌一把加速而选择高崩溃/高漏根风险配置。
