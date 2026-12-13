@@ -1,0 +1,71 @@
+# Verbatim Failure Log: parabolic_fem (525,825 x 525,825, 3,674,625 nnz, SPD)
+# Purpose: Evidence for NCSolver internal fix ticket (requested in GitHub Issue #1 §2.5)
+# Host: AMD EPYC 9T24 (64 logical CPUs, 247 GiB RAM, 235 GiB available — NOT OOM)
+# NCSolver: v3.7.3 (openmpi.linux.x86_64)
+# Matrix: /data/shared/datasets/AMG-PPO/Wissgott/parabolic_fem.mtx.gz
+# Finding: On -np 4, rank 1 invokes MPI_ABORT(13) before stdout flushes;
+#          on -np 1, the exact error is exposed as a LAPACK eigenvalue-range failure:
+#          "ERROR: Dimension mismatch: m (%d) != iu-il+1 (%d). Check eigenvalue range indices."
+#          "ERROR: LAPACK routine returned error info = %d. Numerical factorization or solve failed."
+#          (Also note uninitialized `target: 6.52275674892397e-310` and printf `%d` in fmt log.)
+
+=== RUN A: -np 4 x 4 threads ===
+CMD: mpirun --allow-run-as-root --oversubscribe -np 4 /home/lx/NCSolver.3.7.3.openmpi.linux.x86_64/bin/interface-eigenvalue-ncs --mtxAF /tmp/fail_repro/parabolic_fem.mtx --eps_distributed 1 --eps_master_input_only 1 --eps_problem_type hep --eps_type gcg --eps_nev 10 --eps_which SM --eps_tol 1e-6 --eps_abs_tol 1e-12 --eps_thread 4 --eps_max_it 150 --eps_loglevel 3 --eps_gcg_compw_method direct --eps_gcg_diag_scale false
+NCS license issued on 2026-12-01, expires in 2027-03-02, MAC address: ANY (Trial License)
+NCS license issued on 2026-12-01, expires in 2027-03-02, MAC address: ANY (Trial License)
+NCS license issued on 2026-12-01, expires in 2027-03-02, MAC address: ANY (Trial License)
+NCS license issued on 2026-12-01, expires in 2027-03-02, MAC address: ANY (Trial License)
+
+Reading: /tmp/fail_repro/parabolic_fem.mtx
+matrix info: rows[525825] nnz[3674625] matrixType[1]
+max coefficient 0.400002, min coefficient 3.17891e-07, min non-zero coefficient 3.17891e-07
+Copyright 2025. Huawei Tech. Co., Ltd. All Rights Reserved.
+>>>>>> Start to eigenvalue solve <<<<<<
+thread: 4
+problem type: hep
+which: SM
+target: 0
+ST type: sinvert
+algorithm type: gcg
+NCSolver Version 3.7.3
+Copyright 2022-2026 Huawei Technologies Co., Ltd. All rights reserved.
+--------------------------------------------------------------------------
+MPI_ABORT was invoked on rank 1 in communicator MPI_COMM_WORLD
+  Proc: [[21811,1],1]
+  Errorcode: 13
+
+NOTE: invoking MPI_ABORT causes Open MPI to kill all MPI processes.
+You may or may not see output from other processes, depending on
+exactly when Open MPI kills them.
+--------------------------------------------------------------------------
+EXIT_CODE: 13
+
+=== RUN B: -np 1 x 8 threads (exposes exact LAPACK error before MPI_ABORT) ===
+CMD: mpirun --allow-run-as-root --oversubscribe -np 1 /home/lx/NCSolver.3.7.3.openmpi.linux.x86_64/bin/interface-eigenvalue-ncs --mtxAF /tmp/fail_repro/parabolic_fem.mtx --eps_distributed 1 --eps_master_input_only 1 --eps_problem_type hep --eps_type gcg --eps_nev 10 --eps_which SM --eps_tol 1e-6 --eps_abs_tol 1e-12 --eps_thread 8 --eps_max_it 150 --eps_loglevel 3 --eps_gcg_compw_method direct --eps_gcg_diag_scale false
+NCS license issued on 2026-12-01, expires in 2027-03-02, MAC address: ANY (Trial License)
+
+Reading: /tmp/fail_repro/parabolic_fem.mtx
+matrix info: rows[525825] nnz[3674625] matrixType[1]
+max coefficient 0.400002, min coefficient 3.17891e-07, min non-zero coefficient 3.17891e-07
+Copyright 2025. Huawei Tech. Co., Ltd. All Rights Reserved.
+>>>>>> Start to eigenvalue solve <<<<<<
+thread: 8
+problem type: hep
+which: SM
+target: 6.52275674892397e-310
+ST type: sinvert
+algorithm type: gcg
+NCSolver Version 3.7.3
+Copyright 2022-2026 Huawei Technologies Co., Ltd. All rights reserved.
+ERROR: Dimension mismatch: m (%d) != iu-il+1 (%d). Check eigenvalue range indices.
+ERROR: LAPACK routine returned error info = %d. Numerical factorization or solve failed.
+--------------------------------------------------------------------------
+MPI_ABORT was invoked on rank 0 in communicator MPI_COMM_WORLD
+  Proc: [[2623,1],0]
+  Errorcode: 13
+
+NOTE: invoking MPI_ABORT causes Open MPI to kill all MPI processes.
+You may or may not see output from other processes, depending on
+exactly when Open MPI kills them.
+--------------------------------------------------------------------------
+EXIT_CODE: 13

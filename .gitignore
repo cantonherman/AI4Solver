@@ -9,6 +9,7 @@ __pycache__/
 *.pyc
 *.pyo
 *.log
+!docs/evidence/*.log
 *.tmp
 build/
 tmp/
