@@ -1,6 +1,6 @@
 # AI4Solver
 
-NCSolver AI 辅助参数推荐（AI4SOLVER / AI4Eigen）调研、特征工程研究、C++17 核心策略原型、集群离线采数/训练评测流水线与评审报告存档仓库。
+NCSolver AI 辅助参数推荐（AI4SOLVER / AI4Eigen / AI4Nonlinear）调研、特征工程研究、C++17 核心策略原型、集群离线采数/训练评测流水线与评审报告存档仓库。
 
 ## 目录结构
 
@@ -20,6 +20,8 @@ NCSolver AI 辅助参数推荐（AI4SOLVER / AI4Eigen）调研、特征工程研
   - `reports/ai4eigen_feature_engineering_study.md`：`EigenFeatV2` 特征工程研究与 21 矩阵实证报告。
   - `reports/ai4eigen_internal_review_and_discussion.md`：面向内部团队的核实与讨论议题清单。
   - `reports/issue1_round1_reply_draft.md`：GitHub Issue #1 第一轮答复回执草稿。
+  - `reports/ai4nonlinear_design_and_development_plan.md`：AI4Nonlinear 完整技术调研、小规模实证（21 组多物理场/2D-3D PDE）、特征工程与分阶段开发规划。
+  - `reports/ai4nonlinear_internal_review_and_discussion.md`：面向内部 Nonlinear 与 AI4SOLVER 团队的待核实问题（8 项 P0 行为）与架构讨论清单。
   - `evidence/`：`parabolic_fem` 与 `rail_20209` 的 `GCG direct` 原始失败日志存档。
 
 ## 快速上手（Linux / 集群环境）
