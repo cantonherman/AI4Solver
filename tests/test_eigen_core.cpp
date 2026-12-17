@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "eigen_b_generator.hpp"
 #include "eigen_candidate_policy.hpp"
 #include "eigen_feature_extractor.hpp"
 
@@ -248,11 +249,109 @@ void TestCandidatePolicyAndGuards() {
     Check(mFail.at("--eps_gcg_cg_iter") == "60", "User explicit must still override fallback");
 }
 
+bool DenseCholeskyIsSpd(const ai4eigen::GeneratedCsrMatrix& b) {
+    const int n = b.n;
+    std::vector<double> a(static_cast<std::size_t>(n) * static_cast<std::size_t>(n), 0.0);
+    for (int i = 0; i < n; ++i) {
+        for (long long p = b.rp[static_cast<std::size_t>(i)]; p < b.rp[static_cast<std::size_t>(i + 1)]; ++p) {
+            a[static_cast<std::size_t>(i) * static_cast<std::size_t>(n) +
+              static_cast<std::size_t>(b.ci[static_cast<std::size_t>(p)])] = b.val[static_cast<std::size_t>(p)];
+        }
+    }
+    // Check exact symmetry first
+    for (int i = 0; i < n; ++i) {
+        for (int j = i + 1; j < n; ++j) {
+            const double bij = a[static_cast<std::size_t>(i) * static_cast<std::size_t>(n) + static_cast<std::size_t>(j)];
+            const double bji = a[static_cast<std::size_t>(j) * static_cast<std::size_t>(n) + static_cast<std::size_t>(i)];
+            if (std::abs(bij - bji) > 1e-13 * std::max(1.0, std::abs(bij))) {
+                return false;
+            }
+        }
+    }
+    // In-place Cholesky factorization
+    std::vector<double> l(static_cast<std::size_t>(n) * static_cast<std::size_t>(n), 0.0);
+    for (int i = 0; i < n; ++i) {
+        for (int j = 0; j <= i; ++j) {
+            double sum = a[static_cast<std::size_t>(i) * static_cast<std::size_t>(n) + static_cast<std::size_t>(j)];
+            for (int k = 0; k < j; ++k) {
+                sum -= l[static_cast<std::size_t>(i) * static_cast<std::size_t>(n) + static_cast<std::size_t>(k)] *
+                       l[static_cast<std::size_t>(j) * static_cast<std::size_t>(n) + static_cast<std::size_t>(k)];
+            }
+            if (i == j) {
+                if (!(sum > 0.0) || !std::isfinite(sum)) {
+                    return false;
+                }
+                l[static_cast<std::size_t>(i) * static_cast<std::size_t>(n) + static_cast<std::size_t>(i)] =
+                    std::sqrt(sum);
+            } else {
+                l[static_cast<std::size_t>(i) * static_cast<std::size_t>(n) + static_cast<std::size_t>(j)] =
+                    sum / l[static_cast<std::size_t>(j) * static_cast<std::size_t>(n) + static_cast<std::size_t>(j)];
+            }
+        }
+    }
+    return true;
+}
+
+void TestSyntheticBMatrixGenerator() {
+    const SimpleCsr g = Build2DGrid(10, 50.0); // 100 x 100 anisotropic SPD grid
+    const ai4eigen::BArchetype allArchs[8] = {
+        ai4eigen::BArchetype::B1_LumpSmooth,
+        ai4eigen::BArchetype::B2_LumpMultimat,
+        ai4eigen::BArchetype::B3_LumpRotational,
+        ai4eigen::BArchetype::B4_ConsistGalerkin,
+        ai4eigen::BArchetype::B5_ConsistIllcond,
+        ai4eigen::BArchetype::B6_ConsistSubset,
+        ai4eigen::BArchetype::B7_CoupledAniso,
+        ai4eigen::BArchetype::B8_IndefBuckling,
+    };
+
+    for (ai4eigen::BArchetype arch : allArchs) {
+        ai4eigen::BGenConfig cfg;
+        cfg.archetype = arch;
+        cfg.seed = 424242ULL;
+        cfg.scaleRatioExp = 2.0;
+
+        ai4eigen::BGenAuditReport rep;
+        const auto b = ai4eigen::GenerateSyntheticBMatrix<int>(g.n, g.rp.data(), g.ci.data(), g.val.data(), cfg, &rep);
+        const std::string tag = ai4eigen::BArchetypeName(arch);
+
+        Check(b.n == g.n && b.nnz >= g.n, "Invalid generated B dims for " + tag);
+        Check(rep.auditPassed, "Built-in audit failed for " + tag + ": " + rep.message);
+        Check(std::abs(rep.abLog10FroRatio - 2.0) < 1e-6, "Target AB Frobenius ratio mismatch for " + tag);
+
+        // Determinism check
+        const auto b2 = ai4eigen::GenerateSyntheticBMatrix<int>(g.n, g.rp.data(), g.ci.data(), g.val.data(), cfg);
+        Check(b.nnz == b2.nnz && b.ci == b2.ci && b.val == b2.val, "Non-deterministic generation for " + tag);
+
+        if (arch != ai4eigen::BArchetype::B8_IndefBuckling) {
+            Check(DenseCholeskyIsSpd(b), "Exact dense Cholesky SPD proof FAILED for " + tag);
+        } else {
+            Check(!DenseCholeskyIsSpd(b), "B8_indef_buckling should be indefinite, not SPD");
+            Check(rep.diagPosFrac > 0.1 && rep.diagPosFrac < 0.9, "B8_indef_buckling must have mixed diagonal signs");
+        }
+
+        if (arch == ai4eigen::BArchetype::B6_ConsistSubset) {
+            Check(rep.nnzRatioBA > 0.15 && rep.nnzRatioBA < 0.95,
+                  "B6_consist_subset must have proper subset sparsity ratio");
+        }
+
+        // Verify EigenFeatV2 Group D extraction seamlessly reads generated B (64-bit rp)
+        std::vector<long long> rpA64(g.rp.begin(), g.rp.end());
+        const auto feat = ai4eigen::ExtractEigenFeatures<long long>(
+            g.n, rpA64.data(), g.ci.data(), g.val.data(), b.rp.data(), b.ci.data(), b.val.data());
+        Check(feat.values.size() == 50 && feat.values[40] == 1.0, "Group D feature extraction failed on " + tag);
+        for (std::size_t i = 0; i < feat.values.size(); ++i) {
+            Check(std::isfinite(feat.values[i]), "Non-finite Group D feature on " + tag + ": " + feat.names[i]);
+        }
+    }
+}
+
 } // namespace
 
 int main() {
     TestFeatureExtractorBasicAndInvariance();
     TestCandidatePolicyAndGuards();
+    TestSyntheticBMatrixGenerator();
     if (gFailures == 0) {
         std::cout << "ALL_TESTS_PASSED\n";
         return 0;
